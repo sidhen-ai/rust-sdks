@@ -1,0 +1,57 @@
+# Builds livekit_ffi.dll for Windows x64 from this branch: upstream's commit
+# below plus one change in webrtc-sys/src/peer_connection_factory.cpp.
+name: Windows library
+on:
+  push:
+    branches: [windows-loopback]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      UPSTREAM: 5a656c4bc4bc5c4f7fad17ab69044db3b487dfeb # livekit-ffi/v0.12.80, in livekit 1.1.20 for Python
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Protocol compiler, by checksum
+        run: |
+          curl -fsSL --retry 3 -o protoc.zip https://github.com/protocolbuffers/protobuf/releases/download/v25.2/protoc-25.2-win64.zip
+          echo "74cf3a0ead50be525ad393f820fce64baed3776202ff3b8423acf3bf0daaf542  protoc.zip" | sha256sum -c
+          7z x -y -o"$(cygpath -w "$RUNNER_TEMP/protoc")" protoc.zip
+          echo "PROTOC=$(cygpath -w "$RUNNER_TEMP/protoc/bin/protoc.exe")" >> "$GITHUB_ENV"
+      - name: LiveKit's prebuilt WebRTC, by checksum
+        run: |
+          curl -fsSL --retry 3 -o webrtc.zip https://github.com/livekit/rust-sdks/releases/download/webrtc-89d790b/webrtc-win-x64-release.zip
+          echo "5c2349c960bae4f06f71c102f58552d0d09c912a142811acfcadfb7c883cbf58  webrtc.zip" | sha256sum -c
+          7z x -y -o"$(cygpath -w "$RUNNER_TEMP/webrtc")" webrtc.zip > /dev/null
+          echo "LK_CUSTOM_WEBRTC=$(cygpath -w "$RUNNER_TEMP/webrtc/win-x64-release")" >> "$GITHUB_ENV"
+      - name: Rust, as rust-toolchain.toml says
+        run: rustup toolchain install && rustc -vV
+      - name: Build
+        shell: pwsh
+        working-directory: livekit-ffi
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Package with its licences
+        run: |
+          mkdir out
+          cp target/x86_64-pc-windows-msvc/release/livekit_ffi.dll out/
+          cp LICENSE NOTICE out/
+          cp livekit-ffi/WEBRTC_LICENSE.md out/ # the build writes it
+          cp webrtc-sys/NOTICE.md out/WEBRTC_PATCHES_NOTICE.md
+          cp soxr-sys/src/LICENCE out/SOXR_LICENCE.txt
+          printf 'upstream https://github.com/livekit/rust-sdks/tree/%s\nchanged  https://github.com/%s/tree/%s\ncontains libsoxr, LGPL 2.1, source in soxr-sys/src\n' "$UPSTREAM" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > out/SOURCE.txt
+          (cd out && sha256sum * > ../SHA256SUMS)
+          mv SHA256SUMS out/ && cat out/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: livekit-ffi-windows-x86_64
+          path: out/
+          if-no-files-found: error

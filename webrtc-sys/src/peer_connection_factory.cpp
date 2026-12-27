@@ -202,6 +202,12 @@ PeerConnectionFactory::PeerConnectionFactory(
     RTC_LOG_ERR(LS_ERROR) << "Failed to create PeerConnectionFactory";
     return;
   }
+
+  // Changed by SIDHEN, 2026-12-27: offer the loopback address too, which WebRTC
+  // leaves out. Windows lets no other address send to a server on 127.0.0.1.
+  webrtc::PeerConnectionFactoryInterface::Options options;
+  options.network_ignore_mask = 0;
+  peer_factory_->SetOptions(options);
 }
 
 PeerConnectionFactory::~PeerConnectionFactory() {
