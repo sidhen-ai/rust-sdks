@@ -1,9 +1,10 @@
 # Builds livekit_ffi.dll for Windows x64 from this branch: upstream's commit
-# below plus one change in webrtc-sys/src/peer_connection_factory.cpp.
+# below plus two changes in webrtc-sys/src/peer_connection_factory.cpp: the
+# loopback address is offered too, and no TCP port waits for others to connect.
 name: Windows library
 on:
   push:
-    branches: [windows-loopback]
+    branches: [windows-loopback, "windows-loopback-*"]
   workflow_dispatch:
 permissions:
   contents: read
