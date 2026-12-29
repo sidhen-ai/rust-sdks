@@ -1,0 +1,64 @@
+# Builds liblivekit_ffi.so for a SIDHEN frame (Linux x86_64) from this branch:
+# upstream's commit below, plus its later repairs of the VA-API H.264 encoder
+# (webrtc-sys/src/vaapi as of REPAIRS), plus two changes of our own there: key
+# pictures every ten minutes instead of every five seconds, and a new bitrate
+# that reaches the encoder without waiting for one. As upstream's ffi-builds.yml
+# builds it, in the same image.
+name: Linux library
+on:
+  push:
+    branches: [linux-frame, "linux-frame-*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      UPSTREAM: 5a656c4bc4bc5c4f7fad17ab69044db3b487dfeb # livekit-ffi/v0.12.80, in livekit 1.1.20 for Python
+      REPAIRS: 326c7f5663966bb7fa33f0c09291e71f3a9a684f
+      IMAGE: sameli/manylinux_2_28_x86_64_cuda_12.3@sha256:a54f4b63bebe31058a12c84f809ef81b128b394f0c0384247821ef958467757a
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: LiveKit's prebuilt WebRTC, by checksum
+        run: |
+          curl -fsSL --retry 3 -o webrtc.zip https://github.com/livekit/rust-sdks/releases/download/webrtc-89d790b/webrtc-linux-x64-release.zip
+          echo "b167adad5291cea0e4d66a0454d9d52d2ad714e6b0ed70f4410317d3ebde70c5  webrtc.zip" | sha256sum -c
+          unzip -q webrtc.zip -d webrtc && rm webrtc.zip && ls webrtc
+      - name: Build
+        run: |
+          docker run --rm -v "$PWD:/workspace" -w /workspace -e LK_CUSTOM_WEBRTC=/workspace/webrtc/linux-x64-release "$IMAGE" bash -euc '
+            yum install -y -q clang clang-devel lld protobuf-compiler openssl-devel libX11-devel mesa-libGL-devel libXext-devel \
+              libva-devel libdrm-devel libgbm-devel libXdamage-devel libXrandr-devel libXfixes-devel libXcomposite-devel
+            export PATH=/root/.cargo/bin:$PATH LIBCLANG_PATH=/usr/lib64 CC=clang CXX=clang++
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            git config --global --add safe.directory "*"
+            rustup toolchain install && rustc -vV
+            cd livekit-ffi && cargo build --release --locked --target x86_64-unknown-linux-gnu'
+          sudo chown -R "$USER" target
+      - name: The hardware encoders are in it
+        run: |
+          so=target/x86_64-unknown-linux-gnu/release/liblivekit_ffi.so
+          for name in "VAAPI H264 Encoder" "NVIDIA H264 Encoder"; do
+            grep -qaF "$name" "$so" || { echo "missing: $name"; exit 1; }
+          done
+      - name: Package with its licences
+        run: |
+          mkdir out
+          cp target/x86_64-unknown-linux-gnu/release/liblivekit_ffi.so out/
+          cp LICENSE NOTICE out/
+          cp livekit-ffi/WEBRTC_LICENSE.md out/ # the build writes it
+          cp webrtc-sys/NOTICE.md out/WEBRTC_PATCHES_NOTICE.md
+          cp soxr-sys/src/LICENCE out/SOXR_LICENCE.txt
+          printf 'upstream https://github.com/livekit/rust-sdks/tree/%s\nrepairs  https://github.com/livekit/rust-sdks/tree/%s/webrtc-sys/src/vaapi\nchanged  https://github.com/%s/tree/%s\ncontains libsoxr, LGPL 2.1, source in soxr-sys/src\n' "$UPSTREAM" "$REPAIRS" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > out/SOURCE.txt
+          (cd out && sha256sum * > ../SHA256SUMS)
+          mv SHA256SUMS out/ && cat out/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: livekit-ffi-linux-x86_64
+          path: out/
+          if-no-files-found: error
