@@ -88,6 +88,10 @@ typedef struct {
 
   // The bitrate last given to the driver; config.bitrate is the one wanted.
   uint32_t rendered_bitrate;
+  // Pictures since the last key picture, and since a higher bitrate is wanted
+  // than the driver has (0: none is).
+  uint32_t pictures_since_key;
+  uint32_t pictures_since_rise;
 
   uint8_t* encoded_buffer;
   VA264Config config;
@@ -125,6 +129,19 @@ class VaapiH264EncoderWrapper {
       context_->config.bitrate = bitrate;
     }
   }
+
+  // Added by SIDHEN, 2026-12-29. Whether the next picture has to be a key
+  // picture because the bitrate has grown by a quarter or more. Ask once for
+  // each picture.
+  //
+  // The first picture of a call is made at the low bitrate every call begins
+  // with, and what stands still in it stays as coarse as it is: measured on an
+  // i3-N305, 1280x1408, a call without another key picture was 1.3 dB worse at
+  // 3 Mbps than one with a key picture every five seconds, and at 6 Mbps the
+  // driver filled up with padding instead of making a better picture. With one
+  // key picture after the bitrate had grown it was 1.4 dB better. So there are
+  // a few in the first seconds, while the bitrate climbs, and then none.
+  bool NeedsKeyPictureForBitrate();
 
   bool IsInitialized() const {
     return initialized_;

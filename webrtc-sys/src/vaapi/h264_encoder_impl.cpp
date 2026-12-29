@@ -238,6 +238,11 @@ int32_t VAAPIH264EncoderWrapper::Encode(
     }
   }
 
+  // Added by SIDHEN, 2026-12-29.
+  if (encoder_->NeedsKeyPictureForBitrate()) {
+    send_key_frame = true;
+  }
+
   std::vector<uint8_t> output;
   encoder_->Encode(VA_FOURCC_I420, frame_buffer->DataY(), frame_buffer->DataU(),
                    frame_buffer->DataV(), send_key_frame, output);

@@ -1264,7 +1264,7 @@ static void release_frame_param_bufs(VA264Context* context) {
 
 // Changed by SIDHEN, 2026-12-29: a function of its own, so that a new bitrate
 // reaches the driver between two key pictures too
-// (render_rate_control_if_changed).
+// (render_rate_control_if_lower).
 static bool create_rate_control_buffer(VA264Context* context,
                                        VABufferID* rc_param_buf) {
   VAEncMiscParameterBuffer* misc_param = nullptr;
@@ -1331,27 +1331,32 @@ static bool create_hrd_buffer(VA264Context* context, VABufferID* hrd_buf) {
 // Added by SIDHEN, 2026-12-29. The parameters above went to the driver with a
 // key picture only, so with key pictures far apart a track stayed at the
 // bitrate of its first second. The bandwidth estimate moves many times a
-// second and a driver may begin its bit allocation anew at each change, so
-// only a change of a tenth or more is handed on. A failure is logged and the
+// second and a driver begins its bit allocation anew at each change, so only a
+// change of a quarter or more is handed on: a fall here, at once, and a rise
+// with a key picture (NeedsKeyPictureForBitrate). A failure is logged and the
 // picture is still made, at the bitrate before.
-static void render_rate_control_if_changed(VA264Context* context) {
-  const int64_t now = context->config.bitrate;
-  const int64_t before = context->rendered_bitrate;
-  const int64_t change = now > before ? now - before : before - now;
-  if (change == 0 || change * 10 < before) {
+static bool changed_by_a_quarter(int64_t from, int64_t to) {
+  return (from > to ? from - to : to - from) * 4 >= from && from != to;
+}
+
+static void render_rate_control_if_lower(VA264Context* context) {
+  if (context->config.bitrate >= context->rendered_bitrate ||
+      !changed_by_a_quarter(context->rendered_bitrate,
+                            context->config.bitrate)) {
     return;
   }
   VABufferID buffers[2];
+  const uint32_t before = context->rendered_bitrate;
   if (!create_rate_control_buffer(context, &buffers[0]) ||
       !create_hrd_buffer(context, &buffers[1])) {
-    context->rendered_bitrate = 0;  // tried again with the next picture
+    context->rendered_bitrate = before;  // tried again with the next picture
     return;
   }
   VAStatus va_status =
       vaRenderPicture(context->va_dpy, context->context_id, buffers, 2);
   if (va_status != VA_STATUS_SUCCESS) {
     RTC_LOG(LS_ERROR) << "vaRenderPicture failed va_status = " << va_status;
-    context->rendered_bitrate = 0;
+    context->rendered_bitrate = before;
   }
 }
 
@@ -1902,6 +1907,24 @@ bool VaapiH264EncoderWrapper::Initialize(int width,
   return true;
 }
 
+bool VaapiH264EncoderWrapper::NeedsKeyPictureForBitrate() {
+  if (!context_ || context_->rendered_bitrate == 0) {
+    return false;  // no picture yet: the first is a key picture anyway
+  }
+  ++context_->pictures_since_key;
+  const uint32_t before = context_->rendered_bitrate;
+  const uint32_t wanted = context_->config.bitrate;
+  if (wanted <= before || !changed_by_a_quarter(before, wanted)) {
+    context_->pictures_since_rise = 0;
+    return false;
+  }
+  ++context_->pictures_since_rise;
+  // At most one a second. A small rise waits a second, for it may go on.
+  const uint32_t second = context_->config.frame_rate;
+  return context_->pictures_since_key >= second &&
+         (wanted / 2 >= before || context_->pictures_since_rise >= second);
+}
+
 bool VaapiH264EncoderWrapper::Encode(int fourcc,
                                      const uint8_t* y,
                                      const uint8_t* u,
@@ -1935,6 +1958,8 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
     context_->num_short_term = 0;
     context_->current_frame_num = 0;
     context_->current_idr_display = context_->current_frame_display;
+    context_->pictures_since_key = 0;
+    context_->pictures_since_rise = 0;
   }
 
   VAStatus va_status = vaBeginPicture(
@@ -1955,7 +1980,7 @@ bool VaapiH264EncoderWrapper::Encode(int fourcc,
       render_packedpicture(context_.get());
     }
   } else {
-    render_rate_control_if_changed(context_.get());
+    render_rate_control_if_lower(context_.get());
     render_picture(context_.get());
   }
   render_slice(context_.get());
