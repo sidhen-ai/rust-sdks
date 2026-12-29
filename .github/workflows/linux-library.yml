@@ -1,8 +1,9 @@
 # Builds liblivekit_ffi.so for a SIDHEN frame (Linux x86_64) from this branch:
 # upstream's commit below, plus its later repairs of the VA-API H.264 encoder
-# (webrtc-sys/src/vaapi as of REPAIRS), plus two changes of our own there: key
-# pictures every ten minutes instead of every five seconds, and a new bitrate
-# that reaches the encoder without waiting for one. As upstream's ffi-builds.yml
+# (webrtc-sys/src/vaapi as of REPAIRS), plus changes of our own there: key
+# pictures every ten minutes instead of every five seconds, a new bitrate that
+# reaches the encoder without waiting for one, and slice headers that stay right
+# from the 256th picture after a key picture on. As upstream's ffi-builds.yml
 # builds it, in the same image.
 name: Linux library
 on:
@@ -40,6 +41,22 @@ jobs:
             rustup toolchain install && rustc -vV
             cd livekit-ffi && cargo build --release --locked --target x86_64-unknown-linux-gnu'
           sudo chown -R "$USER" target
+      - name: Build the long run for a machine with the encoder
+        # beside it the same program with one repair taken out: it has to fail there
+        run: |
+          docker run --rm -v "$PWD:/workspace" -w /workspace/webrtc-sys "$IMAGE" bash -euc '
+            yum install -y -q libva-devel libdrm-devel
+            mkdir -p ../check without && sed "s/ & (MaxPicOrderCntLsb - 1)//" src/vaapi/vaapi_h264_encoder_wrapper.cpp > without/vaapi_h264_encoder_wrapper.cpp
+            ! cmp -s without/vaapi_h264_encoder_wrapper.cpp src/vaapi/vaapi_h264_encoder_wrapper.cpp
+            for v in src/vaapi without; do
+              g++ -std=c++20 -O2 -static-libstdc++ -static-libgcc -I test/shims -I src/vaapi test/vaapi_h264_encoder_long_run.cc \
+                $v/vaapi_h264_encoder_wrapper.cpp src/vaapi/vaapi_display_drm.cpp -lva -lva-drm -o ../check/long-run-$(basename $v)
+            done'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: long-run
+          path: check/
+          if-no-files-found: error
       - name: The hardware encoders are in it
         run: |
           so=target/x86_64-unknown-linux-gnu/release/liblivekit_ffi.so

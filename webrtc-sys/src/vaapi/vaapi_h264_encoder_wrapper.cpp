@@ -37,10 +37,12 @@
 
 #define BITSTREAM_ALLOCATE_STEPPING 4096
 
-static const uint32_t MaxFrameNum = (2 << 16);
-static const uint32_t MaxPicOrderCntLsb = (2 << 8);
+// Changed by SIDHEN, 2026-12-29: both limits were twice what their number of
+// bits holds. With key pictures at most 255 pictures apart nobody saw it.
 static const uint32_t Log2MaxFrameNum = 16;
 static const uint32_t Log2MaxPicOrderCntLsb = 8;
+static const uint32_t MaxFrameNum = (1 << Log2MaxFrameNum);
+static const uint32_t MaxPicOrderCntLsb = (1 << Log2MaxPicOrderCntLsb);
 static const uint32_t num_ref_frames = 2;
 static const int srcyuv_fourcc = VA_FOURCC_NV12;
 static const uint32_t frame_slices = 1;
@@ -450,8 +452,13 @@ static void slice_header(VA264Context* context, bitstream* bs) {
     bitstream_put_ue(bs, context->slice_param.idr_pic_id); /* idr_pic_id: 0 */
 
   if (context->seq_param.seq_fields.bits.pic_order_cnt_type == 0) {
+    // Changed by SIDHEN, 2026-12-29: only the lowest bits belong here. The
+    // order count itself goes on growing, and from the 256th picture after a
+    // key picture its higher bits were written over frame_num, so the receiver
+    // built new pictures from the wrong earlier ones.
     bitstream_put_ui(
-        bs, context->pic_param.CurrPic.TopFieldOrderCnt,
+        bs,
+        context->pic_param.CurrPic.TopFieldOrderCnt & (MaxPicOrderCntLsb - 1),
         context->seq_param.seq_fields.bits.log2_max_pic_order_cnt_lsb_minus4 +
             4);
     /* pic_order_present_flag == 0 */
@@ -1135,7 +1142,7 @@ static int update_ReferenceFrames(VA264Context* context) {
 
   if (context->current_frame_type != FRAME_B)
     context->current_frame_num++;
-  if (context->current_frame_num > MaxFrameNum)
+  if (context->current_frame_num >= MaxFrameNum)
     context->current_frame_num = 0;
 
   return 0;
@@ -1292,6 +1299,35 @@ static bool create_rate_control_buffer(VA264Context* context,
   return true;
 }
 
+// Added by SIDHEN, 2026-12-29. Intel's driver takes the size of its rate buffer
+// from the sequence parameters, two seconds of the bitrate, and those go with a
+// key picture only. A new bitrate between two of them needs its own size.
+static bool create_hrd_buffer(VA264Context* context, VABufferID* hrd_buf) {
+  VAEncMiscParameterBuffer* misc_param = nullptr;
+  VAStatus va_status = vaCreateBuffer(
+      context->va_dpy, context->context_id, VAEncMiscParameterBufferType,
+      sizeof(VAEncMiscParameterBuffer) + sizeof(VAEncMiscParameterHRD), 1, NULL,
+      hrd_buf);
+  if (va_status != VA_STATUS_SUCCESS) {
+    RTC_LOG(LS_ERROR) << "vaCreateBuffer failed va_status = " << va_status;
+    return false;
+  }
+  track_frame_param_buf(context, *hrd_buf);
+
+  va_status = vaMapBuffer(context->va_dpy, *hrd_buf, (void**)&misc_param);
+  if (va_status != VA_STATUS_SUCCESS) {
+    RTC_LOG(LS_ERROR) << "vaMapBuffer failed va_status = " << va_status;
+    return false;
+  }
+  misc_param->type = VAEncMiscParameterTypeHRD;
+  auto* hrd = reinterpret_cast<VAEncMiscParameterHRD*>(misc_param->data);
+  memset(hrd, 0, sizeof(*hrd));
+  hrd->buffer_size = context->config.bitrate * 2;
+  hrd->initial_buffer_fullness = context->config.bitrate;
+  vaUnmapBuffer(context->va_dpy, *hrd_buf);
+  return true;
+}
+
 // Added by SIDHEN, 2026-12-29. The parameters above went to the driver with a
 // key picture only, so with key pictures far apart a track stayed at the
 // bitrate of its first second. The bandwidth estimate moves many times a
@@ -1305,14 +1341,17 @@ static void render_rate_control_if_changed(VA264Context* context) {
   if (change == 0 || change * 10 < before) {
     return;
   }
-  VABufferID rc_param_buf;
-  if (!create_rate_control_buffer(context, &rc_param_buf)) {
+  VABufferID buffers[2];
+  if (!create_rate_control_buffer(context, &buffers[0]) ||
+      !create_hrd_buffer(context, &buffers[1])) {
+    context->rendered_bitrate = 0;  // tried again with the next picture
     return;
   }
   VAStatus va_status =
-      vaRenderPicture(context->va_dpy, context->context_id, &rc_param_buf, 1);
+      vaRenderPicture(context->va_dpy, context->context_id, buffers, 2);
   if (va_status != VA_STATUS_SUCCESS) {
     RTC_LOG(LS_ERROR) << "vaRenderPicture failed va_status = " << va_status;
+    context->rendered_bitrate = 0;
   }
 }
 
@@ -1396,15 +1435,14 @@ static std::string frametype_to_string(int ftype) {
 }
 
 static int calc_poc(VA264Context* context, int pic_order_cnt_lsb) {
-  static int PicOrderCntMsb_ref = 0, pic_order_cnt_lsb_ref = 0;
   int prevPicOrderCntMsb, prevPicOrderCntLsb;
   int PicOrderCntMsb, TopFieldOrderCnt;
 
   if (context->current_frame_type == FRAME_IDR)
     prevPicOrderCntMsb = prevPicOrderCntLsb = 0;
   else {
-    prevPicOrderCntMsb = PicOrderCntMsb_ref;
-    prevPicOrderCntLsb = pic_order_cnt_lsb_ref;
+    prevPicOrderCntMsb = context->pic_order_cnt_msb_ref;
+    prevPicOrderCntLsb = context->pic_order_cnt_lsb_ref;
   }
 
   if ((pic_order_cnt_lsb < prevPicOrderCntLsb) &&
@@ -1421,8 +1459,8 @@ static int calc_poc(VA264Context* context, int pic_order_cnt_lsb) {
   TopFieldOrderCnt = PicOrderCntMsb + pic_order_cnt_lsb;
 
   if (context->current_frame_type != FRAME_B) {
-    PicOrderCntMsb_ref = PicOrderCntMsb;
-    pic_order_cnt_lsb_ref = pic_order_cnt_lsb;
+    context->pic_order_cnt_msb_ref = PicOrderCntMsb;
+    context->pic_order_cnt_lsb_ref = pic_order_cnt_lsb;
   }
 
   return TopFieldOrderCnt;

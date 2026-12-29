@@ -81,6 +81,11 @@ typedef struct {
   uint64_t current_frame_display;
   uint64_t current_idr_display;
 
+  // The picture order count of the last reference picture. Changed by SIDHEN,
+  // 2026-12-29: it was shared by every encoder of the program.
+  int pic_order_cnt_msb_ref;
+  int pic_order_cnt_lsb_ref;
+
   // The bitrate last given to the driver; config.bitrate is the one wanted.
   uint32_t rendered_bitrate;
 
