@@ -20,13 +20,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #include "vaapi_h264_encoder_wrapper.h"
 
 int main(int argc, char** argv) {
-  if (argc != 6) {
-    std::fprintf(stderr, "usage: %s width height fps key_seconds out.h264 < source.yuv\n",
+  if (argc < 6) {
+    std::fprintf(stderr, "usage: %s width height fps key_seconds out.h264 [second=kbps|second=key ...] < source.yuv\n",
                  argv[0]);
     return EXIT_FAILURE;
   }
@@ -57,14 +58,27 @@ int main(int argc, char** argv) {
   size_t bytes = 0;
   while (std::fread(picture.data(), 1, picture.size(), stdin) ==
          picture.size()) {
-    // The estimate as a call has it: low at first, then the limit, with a dip.
-    const int second = count / fps;
-    encoder.UpdateRates(fps, second < 2                    ? 300 * 1000
-                             : second >= 30 && second < 32 ? 1000 * 1000
-                                                           : 3000 * 1000);
+    // What happens at which second. Without any: the estimate as a call has it,
+    // low at first, then the limit, with a dip.
+    bool force_key = false;
+    for (int i = 6; i < argc; ++i) {
+      const char* equals = std::strchr(argv[i], '=');
+      if (!equals || static_cast<int>(std::atof(argv[i]) * fps + 0.5) != count)
+        continue;
+      if (std::strcmp(equals + 1, "key") == 0)
+        force_key = true;
+      else
+        encoder.UpdateRates(fps, std::atoi(equals + 1) * 1000);
+    }
+    if (argc == 6) {
+      const int second = count / fps;
+      encoder.UpdateRates(fps, second < 2                    ? 300 * 1000
+                               : second >= 30 && second < 32 ? 1000 * 1000
+                                                             : 3000 * 1000);
+    }
     output.clear();
     if (!encoder.Encode(VA_FOURCC_I420, picture.data(), picture.data() + luma,
-                        picture.data() + luma * 5 / 4, /*forceIDR=*/false,
+                        picture.data() + luma * 5 / 4, force_key,
                         output) ||
         output.empty()) {
       std::fprintf(stderr, "picture %d was not encoded\n", count);

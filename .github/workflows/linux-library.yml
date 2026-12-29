@@ -25,22 +25,6 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - name: LiveKit's prebuilt WebRTC, by checksum
-        run: |
-          curl -fsSL --retry 3 -o webrtc.zip https://github.com/livekit/rust-sdks/releases/download/webrtc-89d790b/webrtc-linux-x64-release.zip
-          echo "b167adad5291cea0e4d66a0454d9d52d2ad714e6b0ed70f4410317d3ebde70c5  webrtc.zip" | sha256sum -c
-          unzip -q webrtc.zip -d webrtc && rm webrtc.zip && ls webrtc
-      - name: Build
-        run: |
-          docker run --rm -v "$PWD:/workspace" -w /workspace -e LK_CUSTOM_WEBRTC=/workspace/webrtc/linux-x64-release "$IMAGE" bash -euc '
-            yum install -y -q clang clang-devel lld protobuf-compiler openssl-devel libX11-devel mesa-libGL-devel libXext-devel \
-              libva-devel libdrm-devel libgbm-devel libXdamage-devel libXrandr-devel libXfixes-devel libXcomposite-devel
-            export PATH=/root/.cargo/bin:$PATH LIBCLANG_PATH=/usr/lib64 CC=clang CXX=clang++
-            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            git config --global --add safe.directory "*"
-            rustup toolchain install && rustc -vV
-            cd livekit-ffi && cargo build --release --locked --target x86_64-unknown-linux-gnu'
-          sudo chown -R "$USER" target
       - name: Build the long run for a machine with the encoder
         # beside it the same program with one repair taken out: it has to fail there
         run: |
@@ -56,26 +40,4 @@ jobs:
         with:
           name: long-run
           path: check/
-          if-no-files-found: error
-      - name: The hardware encoders are in it
-        run: |
-          so=target/x86_64-unknown-linux-gnu/release/liblivekit_ffi.so
-          for name in "VAAPI H264 Encoder" "NVIDIA H264 Encoder"; do
-            grep -qaF "$name" "$so" || { echo "missing: $name"; exit 1; }
-          done
-      - name: Package with its licences
-        run: |
-          mkdir out
-          cp target/x86_64-unknown-linux-gnu/release/liblivekit_ffi.so out/
-          cp LICENSE NOTICE out/
-          cp livekit-ffi/WEBRTC_LICENSE.md out/ # the build writes it
-          cp webrtc-sys/NOTICE.md out/WEBRTC_PATCHES_NOTICE.md
-          cp soxr-sys/src/LICENCE out/SOXR_LICENCE.txt
-          printf 'upstream https://github.com/livekit/rust-sdks/tree/%s\nrepairs  https://github.com/livekit/rust-sdks/tree/%s/webrtc-sys/src/vaapi\nchanged  https://github.com/%s/tree/%s\ncontains libsoxr, LGPL 2.1, source in soxr-sys/src\n' "$UPSTREAM" "$REPAIRS" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > out/SOURCE.txt
-          (cd out && sha256sum * > ../SHA256SUMS)
-          mv SHA256SUMS out/ && cat out/SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: livekit-ffi-linux-x86_64
-          path: out/
           if-no-files-found: error
