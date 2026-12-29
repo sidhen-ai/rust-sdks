@@ -4,11 +4,13 @@
  * and compared with the source. A fault that builds up between two key pictures
  * only shows in a run much longer than 256 pictures, so nobody saw one while a
  * key picture came every five seconds. Needs a machine with VA-API H.264
- * encoding. Built like vaapi_h264_encoder_lifecycle_test.cc, without --wrap.
+ * encoding. The fourth number is the seconds between two key pictures: with 5, as
+ * upstream has it, the same source shows what the picture was like before.
+ * Built like vaapi_h264_encoder_lifecycle_test.cc, without --wrap.
  *
  *   ffmpeg -stream_loop -1 -i clip.mp4 -vf fps=24,scale=1280:1408 \
  *       -pix_fmt yuv420p -f rawvideo -frames:v 2000 source.yuv
- *   ./vaapi_h264_encoder_long_run 1280 1408 24 out.h264 < source.yuv
+ *   ./vaapi_h264_encoder_long_run 1280 1408 24 600 out.h264 < source.yuv
  *   ffmpeg -i out.h264 -f rawvideo -s 1280x1408 -pix_fmt yuv420p \
  *       -i source.yuv -lavfi psnr=stats_file=psnr.txt -f null -
  */
@@ -23,24 +25,25 @@
 #include "vaapi_h264_encoder_wrapper.h"
 
 int main(int argc, char** argv) {
-  if (argc != 5) {
-    std::fprintf(stderr, "usage: %s width height fps out.h264 < source.yuv\n",
+  if (argc != 6) {
+    std::fprintf(stderr, "usage: %s width height fps key_seconds out.h264 < source.yuv\n",
                  argv[0]);
     return EXIT_FAILURE;
   }
   const int width = std::atoi(argv[1]);
   const int height = std::atoi(argv[2]);
   const int fps = std::atoi(argv[3]);
-  std::FILE* out = std::fopen(argv[4], "wb");
+  const int key_interval = fps * std::atoi(argv[4]);
+  std::FILE* out = std::fopen(argv[5], "wb");
   if (!out) {
-    std::perror(argv[4]);
+    std::perror(argv[5]);
     return EXIT_FAILURE;
   }
 
   livekit_ffi::VaapiH264EncoderWrapper encoder;
   // As VAAPIH264EncoderWrapper::InitEncode() passes them.
   if (!encoder.Initialize(width, height, /*bitrate=*/300 * 1000,
-                          /*intra_period=*/fps * 600, /*idr_period=*/fps * 600,
+                          key_interval, key_interval,
                           /*ip_period=*/1, fps,
                           VAProfileH264ConstrainedBaseline, VA_RC_CBR)) {
     std::fprintf(stderr, "Initialize() failed\n");
