@@ -1,5 +1,6 @@
 #include "vaapi_h264_encoder_wrapper.h"
 
+#include <algorithm>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1919,10 +1920,17 @@ bool VaapiH264EncoderWrapper::NeedsKeyPictureForBitrate() {
     return false;
   }
   ++context_->pictures_since_rise;
-  // At most one a second. A small rise waits a second, for it may go on.
+  // One second after the last key picture, then two, four, and so on to 64: a
+  // bitrate that swings makes a few of them and then hardly any. A small rise
+  // waits a second, for it may go on.
   const uint32_t second = context_->config.frame_rate;
-  return context_->pictures_since_key >= second &&
-         (wanted / 2 >= before || context_->pictures_since_rise >= second);
+  const uint32_t wait = second << std::min(context_->bitrate_key_pictures, 6u);
+  if (context_->pictures_since_key < wait ||
+      (wanted / 2 < before && context_->pictures_since_rise < second)) {
+    return false;
+  }
+  ++context_->bitrate_key_pictures;
+  return true;
 }
 
 bool VaapiH264EncoderWrapper::Encode(int fourcc,

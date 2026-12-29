@@ -92,6 +92,7 @@ typedef struct {
   // than the driver has (0: none is).
   uint32_t pictures_since_key;
   uint32_t pictures_since_rise;
+  uint32_t bitrate_key_pictures;
 
   uint8_t* encoded_buffer;
   VA264Config config;
