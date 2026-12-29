@@ -43,7 +43,6 @@
 #include "livekit/video_decoder_factory.h"
 #include "livekit/video_encoder_factory.h"
 #include "livekit/webrtc.h"
-#include "p2p/base/basic_packet_socket_factory.h"
 #include "rtc_base/thread.h"
 #include "webrtc-sys/src/peer_connection.rs.h"
 #include "webrtc-sys/src/peer_connection_factory.rs.h"
@@ -139,25 +138,6 @@ webrtc::Environment CreateEnvironment(bool zero_playout_delay,
       std::make_unique<CompositeFieldTrials>(std::move(views)));
 }
 
-// Changed by SIDHEN, 2026-12-27: no TCP port waits for others to connect.
-// Windows asks the person about a program that opens one, and a LiveKit server
-// never connects to a client. A TCP port takes a missing listening socket as
-// "outgoing only", so connecting to a server over TCP stays as it was.
-class OutgoingPacketSocketFactory final
-    : public webrtc::BasicPacketSocketFactory {
- public:
-  using webrtc::BasicPacketSocketFactory::BasicPacketSocketFactory;
-
-  std::unique_ptr<webrtc::AsyncListenSocket> CreateServerTcpSocket(
-      const webrtc::Environment&,
-      const webrtc::SocketAddress&,
-      uint16_t,
-      uint16_t,
-      int) override {
-    return nullptr;
-  }
-};
-
 }  // namespace
 
 class PeerConnectionObserver;
@@ -182,9 +162,6 @@ PeerConnectionFactory::PeerConnectionFactory(
   dependencies.worker_thread = rtc_runtime_->worker_thread();
   dependencies.signaling_thread = rtc_runtime_->signaling_thread();
   dependencies.socket_factory = rtc_runtime_->network_thread()->socketserver();
-  dependencies.packet_socket_factory =
-      std::make_unique<OutgoingPacketSocketFactory>(
-          rtc_runtime_->network_thread()->socketserver());
   dependencies.event_log_factory = std::make_unique<webrtc::RtcEventLogFactory>();
   dependencies.env = env_;
 
@@ -225,12 +202,6 @@ PeerConnectionFactory::PeerConnectionFactory(
     RTC_LOG_ERR(LS_ERROR) << "Failed to create PeerConnectionFactory";
     return;
   }
-
-  // Changed by SIDHEN, 2026-12-27: offer the loopback address too, which WebRTC
-  // leaves out. Windows lets no other address send to a server on 127.0.0.1.
-  webrtc::PeerConnectionFactoryInterface::Options options;
-  options.network_ignore_mask = 0;
-  peer_factory_->SetOptions(options);
 }
 
 PeerConnectionFactory::~PeerConnectionFactory() {

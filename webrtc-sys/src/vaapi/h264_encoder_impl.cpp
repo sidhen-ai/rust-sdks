@@ -136,9 +136,15 @@ int32_t VAAPIH264EncoderWrapper::InitEncode(
 
   if (!encoder_->IsInitialized()) {
     // Initialize encoder.
-    int keyFrameInterval = 60;
+    // Changed by SIDHEN, 2026-12-29: a key picture nobody asked for comes every
+    // ten minutes, not every five seconds. It is many times the size of the
+    // others, so under a low bitrate it is sent over 150 to 200 ms and the
+    // viewer's picture stands still meanwhile. A receiver that needs one asks
+    // for it (PLI), and Encode() makes it at once.
+    constexpr int kKeyFrameIntervalSeconds = 600;
+    int keyFrameInterval = 30 * kKeyFrameIntervalSeconds;
     if (codec_.maxFramerate > 0) {
-      keyFrameInterval = codec_.maxFramerate * 5;
+      keyFrameInterval = codec_.maxFramerate * kKeyFrameIntervalSeconds;
     }
     auto va_profile = GetVAProfile();
     if (va_profile == VAProfileNone) {
@@ -147,10 +153,14 @@ int32_t VAAPIH264EncoderWrapper::InitEncode(
       ReportError();
       return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
     }
-    encoder_->Initialize(codec_.width, codec_.height,
-                         codec_.startBitrate * 1000, keyFrameInterval,
-                         keyFrameInterval, 1, codec_.maxFramerate,
-                         va_profile, VA_RC_CBR);
+    if (!encoder_->Initialize(codec_.width, codec_.height,
+                              codec_.startBitrate * 1000, keyFrameInterval,
+                              keyFrameInterval, 1, codec_.maxFramerate,
+                              va_profile, VA_RC_CBR)) {
+      RTC_LOG(LS_ERROR) << "Failed to initialize VAAPI H264 encoder";
+      ReportError();
+      return WEBRTC_VIDEO_CODEC_ERROR;
+    }
   }
 
   SimulcastRateAllocator init_allocator(env_, codec_);
